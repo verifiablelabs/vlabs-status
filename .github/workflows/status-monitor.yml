@@ -1,8 +1,4 @@
 name: Status monitor
-# Probes the public Verifiable Labs services every 5 minutes and updates the
-# Statuspage components from real checks. Lives in a PUBLIC repo so Actions
-# minutes are free; triggers are schedule + manual only (no pull_request), so
-# the STATUSPAGE_API_KEY secret is never exposed to fork PRs.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -11,11 +7,18 @@ permissions:
   contents: read
 concurrency:
   group: status-monitor
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   probe:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: { python-version: "3.12" }
+      - name: Test monitor fail-closed behavior
+        run: python -m unittest discover -s tests -v
       - name: Probe services and update Statuspage
         env:
           SP_KEY: ${{ secrets.STATUSPAGE_API_KEY }}
@@ -24,26 +27,6 @@ jobs:
           C_WEB: ${{ vars.STATUSPAGE_COMPONENT_WEB }}
           C_AUTH: ${{ vars.STATUSPAGE_COMPONENT_AUTH }}
           C_DB: ${{ vars.STATUSPAGE_COMPONENT_DB }}
-        run: |
-          set -uo pipefail
-          base="https://api.statuspage.io/v1/pages/$SP_PAGE/components"
-          set_status() {
-            curl -fsS -o /dev/null -X PATCH "$base/$1" \
-              -H "Authorization: OAuth $SP_KEY" -H "Content-Type: application/json" \
-              -d "{\"component\":{\"status\":\"$2\"}}" \
-              && echo "  $1 -> $2" || echo "  $1 -> UPDATE FAILED"
-          }
-          probe_code() {
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$1" || echo 000)
-            [ "$code" = "200" ] && echo operational || echo major_outage
-          }
-          # API: /health must be 200 with status:ok
-          if curl -fsS --max-time 15 "https://api.verifiable-labs.com/health" | grep -q '"status":"ok"'; then
-            api=operational; else api=major_outage; fi
-          web=$(probe_code "https://verifiable-labs.com/")
-          auth=$(probe_code "https://clerk.verifiable-labs.com/.well-known/jwks.json")
-          echo "probes -> api=$api  web=$web  auth=$auth  (db proxied off api)"
-          set_status "$C_API"  "$api"
-          set_status "$C_WEB"  "$web"
-          set_status "$C_AUTH" "$auth"
-          set_status "$C_DB"   "$api"
+          DB_HEALTH_URL: ${{ vars.STATUSPAGE_DB_HEALTH_URL }}
+          DB_ANON_KEY: ${{ secrets.STATUSPAGE_DB_ANON_KEY }}
+        run: bash scripts/status-monitor.sh
